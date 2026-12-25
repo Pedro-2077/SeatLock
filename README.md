@@ -53,6 +53,9 @@ reliably.
 The suite runs on every pull request and every push to `main` through GitHub Actions,
 against a real PostgreSQL service container.
 
+![pytest output: 4 tests passing](docs/img/pytest-passing.png)
+
+
 ## Fix 1: `UNIQUE` constraint
 
 The database itself refuses a second reservation for the same seat, no matter how many
@@ -152,6 +155,9 @@ Edit `reserve_path` in `scripts/load_test.py` to switch between `reserve-naive`,
 `reserve` and `reserve-optimistic`.
 
 ## Endpoints
+
+![Interactive API docs (Swagger UI) listing all endpoints](docs/img/swagger-docs.png)
+
 
 | Method | Route | Description |
 |---|---|---|

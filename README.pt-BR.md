@@ -206,6 +206,9 @@ Os testes disparam 20 requisições simultâneas contra o mesmo assento e confer
 resultado: o endpoint ingênuo vende o assento mais de uma vez, e as duas correções
 permitem exatamente uma reserva. Eles rodam a cada pull request no GitHub Actions.
 
+![Saída do pytest: 4 testes passando](docs/img/pytest-passing.png)
+
+
 ### Rodando o teste de carga
 
 ```bash
@@ -216,6 +219,8 @@ Edite a variável `reserve_path` em `scripts/load_test.py` para alternar entre
 `"reserve"` (constraint única) e `"reserve-optimistic"` (locking otimista).
 
 ## Endpoints
+
+![Documentação interativa da API (Swagger UI) com todos os endpoints](docs/img/swagger-docs.png)
 
 | Método | Rota | Descrição |
 |---|---|---|
