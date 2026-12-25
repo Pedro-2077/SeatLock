@@ -1,99 +1,65 @@
 # SeatLock
 
-Uma API de reserva de assentos que **prova, com um teste de carga real**, que nunca
-vende o mesmo assento duas vezes — comparando duas estratégias diferentes de
-controle de concorrência em Postgres.
+[![CI](https://github.com/Pedro-2077/SeatLock/actions/workflows/ci.yml/badge.svg)](https://github.com/Pedro-2077/SeatLock/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.13-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791)
 
-## O problema
+🇧🇷 [Leia em português](README.pt-BR.md)
 
-Duas requisições tentando reservar o mesmo assento, no mesmo instante, seguindo o
-padrão clássico "ler → decidir → escrever":
+A seat-reservation API that **proves, with automated concurrency tests, that it never
+sells the same seat twice**, by comparing two different concurrency-control strategies
+on PostgreSQL.
 
-```
-Requisição A                          Requisição B
-─────────────                         ─────────────
-1. lê: assento.status = "available"
-                                       2. lê: assento.status = "available"
-3. escreve: assento.status = "reserved"
-                                       4. escreve: assento.status = "reserved"
+## The problem
 
-Resultado: as duas recebem "sucesso". O assento foi vendido duas vezes.
-```
-
-Isso é uma **race condition**: nenhuma linha de código, isolada, está errada — o bug
-nasce da distância no tempo entre "ler" e "escrever", onde outra requisição consegue
-se intrometer.
-
-## O que este projeto demonstra
-
-1. Uma versão **deliberadamente ingênua** do endpoint de reserva, sem nenhuma
-   proteção — e a prova, com teste de carga real, de que ela realmente double-booka
-   assentos sob concorrência.
-2. Duas correções **independentes**, cada uma testada isoladamente e provada capaz
-   de eliminar o bug:
-   - **Constraint `UNIQUE`** no Postgres.
-   - **Locking otimista** (coluna de versão + escrita condicional).
-
-## Stack
-
-- **FastAPI** (assíncrono) + **Uvicorn**
-- **PostgreSQL 16**, via Docker Compose
-- **SQLAlchemy 2.0** (ORM assíncrono, sintaxe `Mapped`/`mapped_column`) + driver `asyncpg`
-- **Alembic** para migrations (com o template async)
-- Script de carga com `httpx.AsyncClient` + `asyncio.gather`, disparando requisições
-  concorrentes de verdade contra a própria API
-
-## O bug, provado
-
-O endpoint original, sem nenhuma proteção:
-
-```python
-@app.post("/events/{event_id}/seats/{seat_id}/reserve")
-async def reserve_seat(event_id: int, seat_id: int, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(select(Seat).where(Seat.id == seat_id, Seat.event_id == event_id))
-    seat = result.scalar_one_or_none()
-
-    if not seat:
-        raise HTTPException(status_code=404, detail="Seat not found")
-
-    if seat.status != "available":
-        raise HTTPException(status_code=409, detail="Seat is not available")
-
-    await asyncio.sleep(0.1)  # simula a latência real que abre a "fresta" da race condition
-
-    seat.status = "reserved"
-    session.add(Reservation(seat_id=seat.id))
-    await session.commit()
-
-    return {"seat_id": seat.id, "status": seat.status}
-```
-
-Disparando 20 requisições concorrentes contra o **mesmo assento**:
+Two requests try to reserve the same seat at the same moment, following the classic
+"read → decide → write" pattern:
 
 ```
-Disparando 20 requisições simultâneas para reservar o assento 1001 do evento 2...
-Total de requisições bem-sucedidas: 6
+Request A                             Request B
+─────────                             ─────────
+1. reads: seat.status = "available"
+                                       2. reads: seat.status = "available"
+3. writes: seat.status = "reserved"
+                                       4. writes: seat.status = "reserved"
+
+Result: both get "success". The seat was sold twice.
 ```
 
-Confirmado direto no banco — 6 linhas de reserva confirmada, todas para o mesmo
-assento, a milissegundos de distância uma da outra:
+This is a **race condition**. No single line of code is wrong: the bug lives in the gap
+between "read" and "write", where another request can slip in.
 
-```
- id | seat_id |        reserved_at
-----+---------+----------------------------
-  1 |    1001 | 2026-09-07 17:31:05.873122
-  3 |    1001 | 2026-09-07 17:31:06.152042
-  2 |    1001 | 2026-09-07 17:31:06.150848
-  4 |    1001 | 2026-09-07 17:31:06.235492
-  5 |    1001 | 2026-09-07 17:31:06.266399
-  6 |    1001 | 2026-09-07 17:31:06.267357
-```
+## What this project shows
 
-## Correção 1 — Constraint `UNIQUE`
+1. A **deliberately naive** endpoint with no protection, and a test proving that it
+   double-books a seat under concurrency.
+2. Two fixes, each with its own test:
+   - a **`UNIQUE` constraint** in PostgreSQL;
+   - **optimistic locking** (a version column and a conditional write).
 
-A solução mais simples e "de produção real": uma restrição a nível de banco que
-recusa fisicamente mais de uma reserva confirmada para o mesmo assento, não importa
-quantas requisições cheguem ao mesmo tempo.
+## Proof: the test suite
+
+Every test fires **20 simultaneous requests at the same seat** and counts how many
+succeed. A 0.1 s delay inside the endpoints widens the race window so the bug shows up
+reliably.
+
+| Route (`POST`) | Strategy | Expected successes (out of 20) | Test |
+|---|---|---|---|
+| `/reserve-naive` | none (on purpose) | **more than 1** (the bug) | `test_naive_endpoint_sells_the_same_seat_multiple_times` |
+| `/reserve` | `UNIQUE` constraint | **exactly 1** | `test_unique_constraint_allows_only_one_reservation` |
+| `/reserve-optimistic` | optimistic locking | **exactly 1** | `test_optimistic_locking_allows_only_one_reservation` |
+
+The suite runs on every pull request and every push to `main` through GitHub Actions,
+against a real PostgreSQL service container.
+
+![pytest output: 4 tests passing](docs/img/pytest-passing.png)
+
+
+## Fix 1: `UNIQUE` constraint
+
+The database itself refuses a second reservation for the same seat, no matter how many
+requests arrive at once:
 
 ```python
 class Reservation(Base):
@@ -101,7 +67,6 @@ class Reservation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     seat_id: Mapped[int] = mapped_column(ForeignKey("seats.id"), unique=True)
-    reserved_at: Mapped[datetime] = mapped_column(default=datetime.utcnow)
 ```
 
 ```python
@@ -112,30 +77,12 @@ except IntegrityError:
     raise HTTPException(status_code=409, detail="Seat is already reserved")
 ```
 
-Resultado do mesmo teste de carga, contra `POST /events/{id}/seats/{id}/reserve`:
+## Fix 2: optimistic locking
 
-```
-Total de requisições bem-sucedidas: 1
-```
-
-## Correção 2 — Locking otimista
-
-Uma segunda estratégia, mais genérica — útil quando a invariante que se quer proteger
-é mais complexa do que "não repita esse valor" (ex: um contador que nunca pode ficar
-negativo). Em vez de confiar numa regra de unicidade, cada assento carrega um número
-de versão; a escrita só é aceita se a versão ainda for a mesma que foi lida:
+Each seat carries a version number. The write only succeeds if the version is still the
+one that was read:
 
 ```python
-class Seat(Base):
-    __tablename__ = "seats"
-    # ...
-    version: Mapped[int] = mapped_column(default=0, server_default="0")
-```
-
-```python
-current_version = seat.version
-await asyncio.sleep(0.1)
-
 update_result = await session.execute(
     update(Seat)
     .where(Seat.id == seat_id, Seat.version == current_version)
@@ -147,65 +94,86 @@ if update_result.rowcount == 0:
     raise HTTPException(status_code=409, detail="Seat is already reserved")
 ```
 
-`rowcount == 0` significa que a versão mudou entre a leitura e a escrita — outra
-requisição já venceu a corrida. Resultado, contra `POST .../reserve-optimistic`:
+`rowcount == 0` means the version changed between the read and the write: another
+request already won the race. The `UNIQUE` constraint on `reservations.seat_id` stays in
+place as a last line of defense.
 
-```
-Total de requisições bem-sucedidas: 1
-```
+## Comparing the two strategies
 
-## Comparando as duas estratégias
-
-| | Constraint `UNIQUE` | Locking otimista (`version`) |
+| | `UNIQUE` constraint | Optimistic locking (`version`) |
 |---|---|---|
-| Onde a regra é aplicada | Nível do banco (índice único) | Nível da aplicação (leitura + escrita condicional) |
-| Simplicidade | Mais simples — uma linha no schema | Mais código, mais controle |
-| Generaliza para invariantes complexas (ex: contador nunca negativo)? | Não | Sim |
-| Portável entre bancos diferentes | Sim (padrão SQL) | Sim (não depende de recurso específico do Postgres) |
-| Comportamento sob alta concorrência | Banco rejeita na hora da escrita | Uma tentativa "perdedora" precisa decidir se tenta de novo |
+| Where the rule is enforced | Database (unique index) | Application (read + conditional write) |
+| Simplicity | Simpler: one line in the schema | More code, more control |
+| Works for complex invariants (e.g. a counter that must never go negative)? | No | Yes |
+| Portable across databases | Yes (standard SQL) | Yes (no Postgres-specific feature) |
+| Behavior under high concurrency | The database rejects at write time | A losing request must decide whether to retry |
 
-Nenhuma das duas "vence" universalmente — a escolha depende da invariante que se
-precisa proteger. Este projeto implementa as duas de propósito, para comparar.
+Neither wins universally: the right choice depends on the invariant you need to protect.
+This project implements both on purpose, so they can be compared.
 
-## Limitações conhecidas (trade-offs deliberados, não descuido)
+## Stack
 
-- A constraint `UNIQUE` em `reservations.seat_id` significa que **um assento só pode
-  ser reservado uma vez, para sempre** — não há fluxo de cancelamento implementado.
-  Se o projeto ganhasse essa funcionalidade, essa constraint precisaria virar um
-  índice único parcial (`WHERE status = 'confirmed'`) em vez de uma constraint simples.
-- O endpoint `/metrics` guarda contadores **em memória** — eles zeram a cada reinício
-  do servidor. Em produção, isso seria substituído por algo como Prometheus.
+- **FastAPI** (async) + **Uvicorn**
+- **PostgreSQL 16** via Docker Compose
+- **SQLAlchemy 2.0** (async ORM) + **asyncpg**
+- **Alembic** for migrations
+- **pytest** + **pytest-asyncio** + **httpx** for the tests
+- **GitHub Actions** for CI
 
-## Rodando localmente
+## Running locally
 
 ```bash
 python -m venv venv
-venv\Scripts\Activate.ps1        # Windows PowerShell
+source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-docker compose up -d             # sobe o Postgres (porta 5433 no host)
-alembic upgrade head             # cria as tabelas
+cp .env.example .env              # points to the Postgres from docker-compose
+docker compose up -d              # starts PostgreSQL (host port 5433)
+alembic upgrade head              # creates the tables
 
-uvicorn app.main:app --reload    # sobe a API em http://127.0.0.1:8000
+uvicorn app.main:app --reload     # API at http://127.0.0.1:8000
 ```
 
-Documentação interativa (Swagger UI): `http://127.0.0.1:8000/docs`
+Interactive docs (Swagger UI): `http://127.0.0.1:8000/docs`
 
-### Rodando o teste de carga
+### Running the tests
+
+```bash
+pytest
+```
+
+The tests need the database from `docker compose up -d` and create their own events in
+it, so point `DATABASE_URL` at a throwaway database.
+
+### Manual load test
 
 ```bash
 python scripts/load_test.py
 ```
 
-Edite a variável `reserve_path` em `scripts/load_test.py` para alternar entre
-`"reserve"` (constraint única) e `"reserve-optimistic"` (locking otimista).
+Edit `reserve_path` in `scripts/load_test.py` to switch between `reserve-naive`,
+`reserve` and `reserve-optimistic`.
 
 ## Endpoints
 
-| Método | Rota | Descrição |
+![Interactive API docs (Swagger UI) listing all endpoints](docs/img/swagger-docs.png)
+
+
+| Method | Route | Description |
 |---|---|---|
-| `POST` | `/events` | Cria um evento com N assentos |
-| `GET` | `/events/{event_id}/seats` | Lista os assentos de um evento e seus status |
-| `POST` | `/events/{event_id}/seats/{seat_id}/reserve` | Reserva um assento (estratégia: constraint única) |
-| `POST` | `/events/{event_id}/seats/{seat_id}/reserve-optimistic` | Reserva um assento (estratégia: locking otimista) |
-| `GET` | `/metrics` | Contadores de tentativas/sucessos/conflitos por estratégia |
+| `POST` | `/events` | Creates an event with N seats |
+| `GET` | `/events/{event_id}/seats` | Lists an event's seats and their status |
+| `POST` | `/events/{event_id}/seats/{seat_id}/reserve-naive` | Reserves a seat with **no protection** (demo only) |
+| `POST` | `/events/{event_id}/seats/{seat_id}/reserve` | Reserves a seat (`UNIQUE` constraint) |
+| `POST` | `/events/{event_id}/seats/{seat_id}/reserve-optimistic` | Reserves a seat (optimistic locking) |
+| `GET` | `/metrics` | Attempt/success/conflict counters per strategy |
+
+## Known limitations (deliberate trade-offs)
+
+- The `UNIQUE` constraint means a seat can be reserved **only once, forever**. There is
+  no cancellation flow. If cancellation were added, the constraint would have to become
+  a partial unique index (`WHERE status = 'confirmed'`).
+- `/metrics` keeps counters **in memory**; they reset on every restart. In production
+  this would be replaced by something like Prometheus.
+- The `/reserve-naive` endpoint exists only to demonstrate the bug and would not ship in
+  a real service.

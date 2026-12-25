@@ -1,7 +1,12 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+
+
+def utc_now() -> datetime:
+    # Naive UTC on purpose: the column is TIMESTAMP WITHOUT TIME ZONE.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Base(DeclarativeBase):
@@ -28,5 +33,5 @@ class Reservation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     seat_id: Mapped[int] = mapped_column(ForeignKey("seats.id"), unique=True)
-    reserved_at: Mapped[datetime] = mapped_column(default=datetime.utcnow)
+    reserved_at: Mapped[datetime] = mapped_column(default=utc_now)
 

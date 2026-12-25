@@ -25,15 +25,15 @@ async def disparar_reservas(rota: str) -> int:
     return sum(1 for r in respostas if r.status_code == 200)
 
 
-async def test_endpoint_ingenuo_vende_o_mesmo_assento_varias_vezes():
+async def test_naive_endpoint_sells_the_same_seat_multiple_times():
     sucessos = await disparar_reservas("reserve-naive")
     assert sucessos > 1
 
 
-async def test_constraint_unique_permite_so_uma_reserva():
+async def test_unique_constraint_allows_only_one_reservation():
     sucessos = await disparar_reservas("reserve")
     assert sucessos == 1
 
-async def test_locking_otimista_permite_so_uma_reserva():
+async def test_optimistic_locking_allows_only_one_reservation():
     sucessos = await disparar_reservas("reserve-optimistic")
     assert sucessos == 1
