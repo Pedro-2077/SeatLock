@@ -143,6 +143,27 @@ async def reserve_seat_optimistic(event_id: int, seat_id: int, session: AsyncSes
     metrics["optimistic_successes"] += 1
     return {"seat_id": seat.id, "status": "reserved"}
 
+
+@app.post("/events/{event_id}/seats/{seat_id}/reserve-naive")
+async def reserve_seat_naive(event_id: int, seat_id: int, session: AsyncSession = Depends(get_session)):
+    # Versão DIDÁTICA e sem proteção: existe só para provar a race condition.
+    result = await session.execute(select(Seat).where(Seat.id == seat_id, Seat.event_id == event_id))
+    seat = result.scalar_one_or_none()
+
+    if not seat:
+        raise HTTPException(status_code=404, detail="Seat not found")
+
+    if seat.status != "available":
+        raise HTTPException(status_code=409, detail="Seat is not available")
+
+    await asyncio.sleep(0.1)
+
+    seat.status = "reserved"
+    await session.commit()
+
+    return {"seat_id": seat.id, "status": seat.status}
+
+
 @app.get("/metrics")
 async def get_metrics():
     return dict(metrics)
